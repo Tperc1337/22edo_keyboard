@@ -9,6 +9,9 @@ EDO = 22
 ROOT_HZ = 220.0  # Step 0 = A3 (220 Hz); Step +22 = A4 (440 Hz)
 MAX_VOICES = 12
 
+MIN_OCTAVE = -3  # -66 steps
+MAX_OCTAVE = 3   # +66 steps
+
 ROWS = [
     list("1234567890"),
     list("qwertyuiop"),
@@ -35,17 +38,13 @@ class Edo22Synth:
         self.lock = threading.Lock()
         self.voices = [Voice() for _ in range(MAX_VOICES)]
         self.active_key_to_voice = {}
-        self.left_shift = False
-        self.right_shift = False
+        self.octave = 0
+        self.shift_held = {"left": False, "right": False}
 
     def _current_octave_offset(self) -> int:
         # Left Shift overrides to -1 octave; Right Shift to +1 octave; both cancel to 0
-        offset = 0
-        if self.left_shift:
-            offset -= EDO
-        if self.right_shift:
-            offset += EDO
-        return offset
+        return self.octave * EDO
+            
 
     @staticmethod
     def step_to_freq(step: int) -> float:
@@ -54,9 +53,12 @@ class Edo22Synth:
     def note_on(self, ch: str):
         if ch not in KEY_TO_BASE_STEP:
             return
+        
         with self.lock:
             if ch in self.active_key_to_voice:
+                
                 return  # Ignore OS key-repeat while held
+            
             voice = self._allocate_voice()
             voice.active = True
             voice.key = ch
@@ -67,16 +69,29 @@ class Edo22Synth:
     def note_off(self, ch: str):
         with self.lock:
             voice = self.active_key_to_voice.pop(ch, None)
+            
             if voice is not None:
+                
                 voice.active = False
                 voice.key = None
 
-    def set_shift(self, side: str, pressed: bool):
+    def shift_press(self, side: str):
+        
+        delta = -1 if side == "left" else 1
         with self.lock:
-            if side == "left":
-                self.left_shift = pressed
-            elif side == "right":
-                self.right_shift = pressed
+            
+            if self.shift_held[side]:
+                return  # Ignore auto-repeat while Shift is held
+            
+            self.shift_held[side] = True
+            self.octave = max(MIN_OCTAVE, min(MAX_OCTAVE, self.octave + delta))
+            print(f"\rOctave shift: {self.octave:+d} ({self.octave * EDO:+d} steps)   ", end="", flush=True)
+
+    def shift_release(self, side: str):
+        
+        with self.lock:
+            
+            self.shift_held[side] = False
 
     def _allocate_voice(self) -> Voice:
         for v in self.voices:
@@ -123,12 +138,15 @@ def normalize_char(key) -> str | None:
     if isinstance(key, keyboard.KeyCode) and key.char:
         ch = key.char.lower()
         # Handle shifted punctuation/symbols back to unshifted 3x10 keys
+        
         shifted_map = {
             "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
             "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
             ":": ";",
         }
+        
         return shifted_map.get(ch, ch)
+    
     return None
 
 
@@ -138,28 +156,32 @@ def main():
 
     def on_press(key):
         if key == keyboard.Key.shift_l:
-            synth.set_shift("left", True)
+            synth.shift_press("left")
             return
+        
         if key in (keyboard.Key.shift_r, keyboard.Key.shift):
-            synth.set_shift("right", True)
-            return
+            synth.shift_press("right")
+            
         if key == keyboard.Key.esc:
             stop_event.set()
             return False
 
         ch = normalize_char(key)
+        
         if ch:
             synth.note_on(ch)
 
     def on_release(key):
         if key == keyboard.Key.shift_l:
-            synth.set_shift("left", False)
+            synth.shift_release("left")
             return
+        
         if key in (keyboard.Key.shift_r, keyboard.Key.shift):
-            synth.set_shift("right", False)
+            synth.shift_release("right")
             return
-
+        
         ch = normalize_char(key)
+        
         if ch:
             synth.note_off(ch)
 
